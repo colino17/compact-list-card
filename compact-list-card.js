@@ -1,5 +1,5 @@
 /*
- * Compact Todo Card for Home Assistant
+ * Compact List Card for Home Assistant
  * A compact shopping list for a todo entity: tick items off, add items with an
  * optional store, edit or delete an item from its down arrow, and a collapsible
  * completed section. The store is kept in each item's description.
@@ -298,14 +298,14 @@ class CompactTodoCard extends HTMLElement {
   }
 }
 
-if (!customElements.get('compact-todo-card')) customElements.define('compact-todo-card', CompactTodoCard);
+if (!customElements.get('compact-list-card')) customElements.define('compact-list-card', CompactTodoCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
-  type: 'compact-todo-card',
-  name: 'Compact Todo Card',
+  type: 'compact-list-card',
+  name: 'Compact List Card',
   description: 'A compact shopping list for a todo entity, with an optional store for each item.',
   preview: true,
 });
 
-console.info(`%c COMPACT-TODO-CARD %c ${CARD_VERSION}`, 'color:white;background:blue;font-weight:700', 'color:blue;background:white;font-weight:700');
+console.info(`%c COMPACT-LIST-CARD %c ${CARD_VERSION}`, 'color:white;background:blue;font-weight:700', 'color:blue;background:white;font-weight:700');
