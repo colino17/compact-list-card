@@ -5,7 +5,7 @@
  * completed section. The store is kept in each item's description.
  * Single file, no build step, no dependencies.
  */
-const CARD_VERSION = '1.0.0';
+const CARD_VERSION = '1.0.1';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const CHECK = '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
@@ -45,6 +45,8 @@ select option{background:var(--card-background-color,#fff);color:var(--primary-t
 .done .name{text-decoration:line-through;color:var(--secondary-text-color);font-weight:400}.done{opacity:.75}
 .pill{display:inline-block;white-space:nowrap;padding:0 8px;border-radius:999px;font-size:11px;line-height:17px;background:color-mix(in srgb,var(--c) 20%,transparent);color:var(--c);max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .bright .pill{background:var(--c);color:#111;font-weight:600}
+.pill.pe{position:relative;cursor:pointer}
+.psel{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;font-size:16px;appearance:none;-webkit-appearance:none;border:0;padding:0;margin:0}
 .chev{width:26px;height:26px;flex:none;display:grid;place-items:center}
 .chev svg{width:18px;height:18px;stroke:var(--secondary-text-color);fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round;transition:transform .25s}
 .chev.open svg{transform:rotate(180deg)}
@@ -63,7 +65,7 @@ select option{background:var(--card-background-color,#fff);color:var(--primary-t
 @container (max-width:410px){.sh,.add,.list,.cs{padding-left:10px;padding-right:10px}}
 `;
 
-class CompactTodoCard extends HTMLElement {
+class CompactListCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' });
@@ -128,12 +130,17 @@ class CompactTodoCard extends HTMLElement {
     const entity = this._config.entity;
     this._subKey = entity;
     if (h.connection?.subscribeMessage) {
-      const p = h.connection.subscribeMessage((ev) => { this._items = ev.items || []; this._render(); }, { type: 'todo/item/subscribe', entity_id: entity });
+      const p = h.connection.subscribeMessage((ev) => { this._items = ev?.items || ev?.event?.items || []; this._render(); }, { type: 'todo/item/subscribe', entity_id: entity });
       this._unsub = p;
       Promise.resolve(p).catch(() => { this._unsub = null; this._fetch(); });
     } else {
       this._fetch();
     }
+  }
+
+  _scheduleFetch() {
+    clearTimeout(this._fetchTimer);
+    this._fetchTimer = setTimeout(() => this._fetch(), 200);
   }
 
   _fetch() {
@@ -150,7 +157,7 @@ class CompactTodoCard extends HTMLElement {
     const a = old?.states[this._config.entity];
     const b = hass.states[this._config.entity];
     if (!old || a !== b) {
-      if (old && !this._unsub) this._fetch();
+      if (old) this._scheduleFetch();
       this._render();
     }
   }
@@ -160,6 +167,10 @@ class CompactTodoCard extends HTMLElement {
   _call(service, data) { return this._hass.callService('todo', service, { entity_id: this._config.entity, ...data }); }
 
   _key(item) { return item.uid || item.summary; }
+
+  _storeChoices(current) {
+    return `<option value="">None</option>${this._storeOptions(current).map((s) => `<option value="${esc(s)}" ${current === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}`;
+  }
 
   _storeOptions(current) {
     const list = [...(this._config.stores || [])];
@@ -178,7 +189,6 @@ class CompactTodoCard extends HTMLElement {
     this._items = [{ uid: `tmp-${Date.now()}`, summary: v, status: 'needs_action', description: data.description || '' }, ...this._items];
     inp.value = '';
     this._render();
-    this.shadowRoot.getElementById('inp')?.focus();
     setTimeout(() => this._fetch(), 800);
   }
 
@@ -212,7 +222,7 @@ class CompactTodoCard extends HTMLElement {
       if (item) { this._call('remove_item', { item: this._key(item) }); this._items = this._items.filter((i) => i !== item); this._open = null; this._render(); }
       return;
     }
-    if (t.closest('.xp')) return;
+    if (t.closest('.xp') || t.closest('.psel')) return;
     const row = t.closest('[data-k]');
     if (!row) return;
     const item = this._find(row.dataset.k);
@@ -232,12 +242,18 @@ class CompactTodoCard extends HTMLElement {
     const item = this._find(key);
     if (!item) return;
     if (el.dataset.f === 'n') { const v = el.value.trim(); if (v && v !== item.summary) this._update(item, { summary: v }); }
-    else if (el.dataset.f === 'd') this._update(item, { description: el.value });
+    else if (el.dataset.f === 'd') {
+      el.blur(); // so the card can redraw straight away with the new store
+      this._update(item, { description: el.value });
+    }
   }
 
+  // Hold off redrawing only while the user is working in an item editor, the add-form store dropdown
+  // or a store pill dropdown. The add field is not included: _render() keeps its text and focus,
+  // so new items can appear while it is focused.
   _busy() {
     const a = this.shadowRoot.activeElement;
-    return a && (a.tagName === 'INPUT' || a.tagName === 'SELECT');
+    return !!(a && (a.id === 'stsel' || a.classList?.contains('psel') || (a.closest && a.closest('.xp'))));
   }
 
   _flush() { if (this._dirty && !this._busy()) { this._dirty = false; this._render(); } }
@@ -246,7 +262,12 @@ class CompactTodoCard extends HTMLElement {
   _item(i, withStore, editable) {
     const done = i.status === 'completed';
     const key = esc(this._key(i));
-    const store = withStore && i.description ? `<span class="pill">${esc(i.description)}</span>` : '';
+    let store = '';
+    if (withStore && i.description) {
+      store = !done && editable
+        ? `<label class="pill pe">${esc(i.description)}<select class="psel" data-f="d" data-id="${key}" aria-label="Store: ${esc(i.description)}. Change store">${this._storeChoices(i.description)}</select></label>`
+        : `<span class="pill">${esc(i.description)}</span>`;
+    }
     const arrow = done || !editable ? '<span class="sp"></span>' : `<button class="chev ${this._open === this._key(i) ? 'open' : ''}" data-a="x" aria-label="Edit">${ARROW}</button>`;
     return `<div class="it ${done ? 'done' : ''}" data-k="${key}"><button class="ck" aria-label="${done ? 'Mark as not done' : 'Mark as done'}" ${editable ? '' : 'disabled'}>${CHECK}</button><div class="t"><div class="name">${esc(i.summary)}</div>${store}</div>${arrow}</div>`;
   }
@@ -254,7 +275,7 @@ class CompactTodoCard extends HTMLElement {
   _panel(i, withStore) {
     const key = esc(this._key(i));
     const store = withStore
-      ? `<div class="xr"><small>Store</small><select data-f="d" data-id="${key}"><option value="">None</option>${this._storeOptions(i.description).map((s) => `<option value="${esc(s)}" ${i.description === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></div>` : '';
+      ? `<div class="xr"><small>Store</small><select data-f="d" data-id="${key}">${this._storeChoices(i.description)}</select></div>` : '';
     const del = this._features() & F_DELETE ? `<div class="xa"><button class="tab del" data-del="${key}">Delete</button></div>` : '';
     return `<div class="xp"><div class="xr"><small>Item</small><input value="${esc(i.summary)}" data-f="n" data-id="${key}"></div>${store}${del}</div>`;
   }
@@ -278,6 +299,8 @@ class CompactTodoCard extends HTMLElement {
     if (this._busy()) { this._dirty = true; return; }
     const st = this._hass.states[c.entity];
     if (!st) { this.shadowRoot.innerHTML = `<style>${STYLE}</style><ha-card><div class="empty">${esc(c.entity)} not found</div></ha-card>`; return; }
+    const prev = this.shadowRoot.getElementById('inp');
+    const keep = prev ? { v: prev.value, focus: this.shadowRoot.activeElement === prev, s: prev.selectionStart, e: prev.selectionEnd } : null;
     const f = this._features();
     const withStore = !!(f & F_DESC) && ((c.stores || []).length > 0 || this._items.some((i) => i.description));
     const canAdd = !!(f & F_CREATE);
@@ -295,10 +318,17 @@ class CompactTodoCard extends HTMLElement {
       ${todo.length ? this._items_html(todo, withStore, tiles, editable) : '<div class="empty">Nothing left to buy</div>'}
       ${doneHtml}
     </div></ha-card>`;
+    if (keep) {
+      const n = this.shadowRoot.getElementById('inp');
+      if (n) {
+        n.value = keep.v;
+        if (keep.focus) { n.focus(); try { n.setSelectionRange(keep.s, keep.e); } catch (err) { /* not supported */ } }
+      }
+    }
   }
 }
 
-if (!customElements.get('compact-list-card')) customElements.define('compact-list-card', CompactTodoCard);
+if (!customElements.get('compact-list-card')) customElements.define('compact-list-card', CompactListCard);
 
 window.customCards = window.customCards || [];
 window.customCards.push({
