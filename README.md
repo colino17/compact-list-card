@@ -10,7 +10,7 @@ A custom shopping list card for [Home Assistant](https://www.home-assistant.io/)
 All settings can be configured via the UI, or via YAML. An example of the latter is below:
 
 ```yaml
-type: custom:compact-todo-card
+type: custom:compact-list-card
 entity: todo.shopping_list
 title: Shopping List
 stores:
